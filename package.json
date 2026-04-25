@@ -1,0 +1,40 @@
+{
+  "name": "st-bridge",
+  "version": "1.0.0",
+  "description": "HTTP/SSE Bridge Daemon for SillyTavern browser automation",
+  "license": "ISC",
+  "author": "",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/main.js",
+    "lint": "eslint src/ --ext .ts",
+    "format": "prettier --write \"src/**/*.ts\"",
+    "automation": "tsx automation/example.ts",
+    "postinstall": "playwright install chromium"
+  },
+  "dependencies": {
+    "bullmq": "^5.4.2",
+    "dotenv": "^16.4.5",
+    "fastify": "^4.26.0",
+    "ioredis": "^5.3.2",
+    "playwright": "^1.42.1",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.24",
+    "@typescript-eslint/eslint-plugin": "^7.1.0",
+    "@typescript-eslint/parser": "^7.1.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "pino-pretty": "^10.3.1",
+    "prettier": "^3.2.5",
+    "tsx": "^4.7.1",
+    "typescript": "^5.3.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
