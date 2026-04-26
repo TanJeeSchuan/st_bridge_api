@@ -1,52 +1,85 @@
 /**
- * Example automation script – demonstrates how the `automation/runner` works.
+ * Raw SillyTavern automation – self-contained Playwright script.
  *
- * Run it:
- *   npm run automation           (headless – default)
- *   npm run automation:headed    (visible browser for debugging)
+ * No runner, no config module, no step abstraction.
+ * Launches a browser, talks to ST via `page.evaluate()` and
+ * `globalThis.SillyTavern.getContext()` directly.
  *
- * Or directly with tsx:
- *   npx tsx automation/example.ts
+ * Usage:
+ *   npx tsx automation/sillytavern.ts
+ *   HEADLESS=false npx tsx automation/sillytavern.ts   # visible browser
  *
- * NOTE: When using `npx tsx`, environment variables must be set BEFORE `npx`:
- *   HEADLESS=false npx tsx automation/example.ts   ← works on most systems
- *
- * If the browser doesn't appear, use `npm run automation:headed` instead,
- * because `npm run` always passes env vars through the shell correctly.
+ * Environment:
+ *   ST_URL      – SillyTavern frontend URL (default: http://localhost:8000)
+ *   HEADLESS    – set to "false" for headed mode (default: true)
  */
 
-import { config } from "dotenv";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { chromium, Page } from "playwright";
+// import 'dotenv/config';
+// const ST_URL = process.env.ST_URL ?? "http://localhost:8000";
 
-const _dirname = dirname(fileURLToPath(import.meta.url));
+// // ---------------------------------------------------------------------------
+// // 1. Launch browser
+// // ---------------------------------------------------------------------------
+// const browser = await chromium.launch({
+//   headless: process.env.HEADLESS !== "false",
+//   args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+// });
 
-// Load .env so you can put HEADLESS=false in a file instead of the shell.
-config({ path: resolve(_dirname, "..", ".env") });
+// // ---------------------------------------------------------------------------
+// // 2. Navigate to SillyTavern
+// // ---------------------------------------------------------------------------
+// const page = await browser.newPage();
+// await page.goto(ST_URL, { waitUntil: "networkidle" });
+// console.log(`[st] loaded ${ST_URL}`);
 
-import { runAutomation, type AutomationStep } from "../src/automation/runner.js";
+// ---------------------------------------------------------------------------
+// 3. Raw page.evaluate() – direct access to ST internals
+// ---------------------------------------------------------------------------
 
-const steps: AutomationStep[] = [
-  {
-    name: "Check page title",
-    execute: async (page) => {
-      const title = await page.title();
-      console.log(`  → Page title: "${title}"`);
+/** Select a character and send a message, returning the character's reply. */
+async function sendMessage(text: string, characterId?: number): Promise<string> {
+  return page.evaluate(
+    async ({ msg, charId }) => {
+      const ctx = globalThis.SillyTavern.getContext();
+
+      if (charId !== undefined) {
+        await ctx.selectCharacterById(charId);
+      }
+
+      $("#send_textarea").val(msg);
+      await ctx.generate("normal");
+      return ctx.chat.at(-1).mes as string;
     },
-  },
-  {
-    name: "Take a screenshot",
-    execute: async (page) => {
-      await page.screenshot({ path: "screenshots/example.png", fullPage: true });
-      console.log("  → Screenshot saved to screenshots/example.png");
+    { msg: text, charId: characterId },
+  );
+}
+
+
+async function sendMessage_external(page: Page, text: string, characterId?: number): Promise<string> {
+  return page.evaluate(
+    async ({ msg, charId }) => {
+      const ctx = globalThis.SillyTavern.getContext();
+
+      if (charId !== undefined) {
+        await ctx.selectCharacterById(charId);
+      }
+
+      $("#send_textarea").val(msg);
+      await ctx.generate("normal");
+      return ctx.chat.at(-1).mes as string;
     },
-  },
-];
+    { msg: text, charId: characterId },
+  );
+}
 
-const result = await runAutomation({
-  url: "https://playwright.dev",
-  steps,
-});
+export {sendMessage_external}
 
-console.log("\nResult:", JSON.stringify(result, null, 2));
-process.exit(result.success ? 0 : 1);
+// Example: send a message
+// const reply = await sendMessage("Hello! Who are you?", 1);
+// console.log("ST reply:", reply);
+
+// ---------------------------------------------------------------------------
+// 4. Clean up
+// ---------------------------------------------------------------------------
+// await browser.close();

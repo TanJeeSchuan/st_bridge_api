@@ -1,76 +1,78 @@
 /**
- * src/index.ts – Fastify HTTP server that accepts automation job requests.
+ * src/index.ts – Direct Playwright bridge server.
  *
- * This is the core daemon that:
- *   - Listens for HTTP requests to enqueue browser-automation jobs.
- *   - Dispatches jobs to BullMQ for queue-based execution.
- *   - Reports job status back to callers.
+ * No queue, no job abstraction, no result wrapper.
+ * A persistent Playwright browser stays open; HTTP handlers
+ * call `page.evaluate()` directly.
  */
 
 import Fastify from "fastify";
-import { Queue, Worker } from "bullmq";
-import { Redis } from "ioredis";
-import { runAutomation, type AutomationJob } from "./automation/runner.js";
+import { chromium, type Page } from "playwright";
 
+import { STController } from "../automation/STController.js"
+import { sendMessage, sendMessage_external } from '../automation/sillytavern.js' 
 // ---------------------------------------------------------------------------
-// Constants
+// Config (inlined – read from env directly)
 // ---------------------------------------------------------------------------
-
 const PORT = parseInt(process.env.PORT ?? "3000", 10);
-const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379";
-const QUEUE_NAME = "st-bridge-automation";
+const ST_URL = process.env.ST_URL ?? "http://localhost:8000";
 
 // ---------------------------------------------------------------------------
-// Redis / BullMQ setup
+// State – one persistent browser, one page
 // ---------------------------------------------------------------------------
+let page: Page;
 
-const connection = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
-
-const automationQueue = new Queue<AutomationJob>(QUEUE_NAME, { connection });
-
-new Worker<AutomationJob>(
-  QUEUE_NAME,
-  async (job) => {
-    console.info(`[worker] processing job ${job.id}`);
-    const result = await runAutomation(job.data);
-    console.info(`[worker] job ${job.id} finished: ${result.success}`);
-    return result;
-  },
-  { connection },
-);
-
-// ---------------------------------------------------------------------------
-// Server
-// ---------------------------------------------------------------------------
+let controller: STController;
 
 const app = Fastify({ logger: true });
 
-/** Request body for enqueuing an automation job. */
-interface EnqueueBody {
-  url: string;
-}
-
-app.post<{ Body: EnqueueBody }>("/automation", async (req, reply) => {
-  const { url } = req.body;
-  if (!url) {
-    return reply.status(400).send({ error: "Missing required field: url" });
-  }
-
-  // Simple example: navigate to URL and take a screenshot.
-  const job = await automationQueue.add("browser-task", {
-    url,
-    steps: [
-      {
-        name: "capture-screenshot",
-        execute: async (page) => {
-          await page.screenshot({ path: `screenshots/${Date.now()}.png`, fullPage: true });
-        },
-      },
-    ],
-  });
-
-  return reply.status(202).send({ jobId: job.id });
+app.setErrorHandler((error, request, reply) => {
+  app.log.error(error); // Good practice to log it
+  const msg = error instanceof Error ? error.message : String(error);
+  reply.status(500).send({ error: msg });
 });
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+/** Send a message and return the character's raw reply. */
+app.post<{ Body: { message?: string; characterId?: number } }>(
+  "/chat",
+  async (req, reply) => {
+    const { message, characterId } = req.body;
+    
+    if (!message) {
+      // 400 errors are client errors, so we still handle this manually
+      return reply.status(400).send({ error: "message is required" });
+    }
+
+    // No try/catch needed! If this throws, the global handler catches it.
+    await controller.selectCharacter(characterId);
+    
+    // Note: I changed "Hello" to `message` here so it actually uses the user's input
+    const result = await controller.sendMessage(message); 
+
+    return { reply: result };
+  }
+);
+
+app.get<{ Querystring: { characterId?: number } }>(
+  "/chat",
+  async (req, reply) => {
+    const { characterId } = req.query;
+    const result = await controller.getChatHistoryForCharacter(characterId);
+    return { reply: result };
+  }
+);
+
+app.get(
+  "/characters",
+  async (req, reply) => {
+    const result = await controller.getCharacters();
+    return { reply: result }; 
+  }
+);
 
 app.get("/health", async () => ({ status: "ok" }));
 
@@ -78,12 +80,26 @@ app.get("/health", async () => ({ status: "ok" }));
 // Start
 // ---------------------------------------------------------------------------
 
-export async function startServer(): Promise<void> {
-  try {
-    await app.listen({ port: PORT, host: "0.0.0.0" });
-    console.log(`[bridge] daemon listening on http://0.0.0.0:${PORT}`);
-  } catch (err) {
-    app.log.error(err);
-    process.exit(1);
-  }
+// 1. Launch persistent browser
+const browser = await chromium.launch({
+  headless: process.env.HEADLESS !== "false",
+  args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+});
+const context = await browser.newContext({
+  viewport: { width: 1280, height: 720 },
+});
+page = await context.newPage();
+await page.goto(ST_URL, { waitUntil: "networkidle" });
+console.log(`[bridge] browser ready at ${ST_URL}`);
+
+controller = new STController(page);
+
+// 2. Start HTTP server
+try {
+  await app.listen({ port: PORT, host: "0.0.0.0" });
+  console.log(`[bridge] listening on http://0.0.0.0:${PORT}`);
+} catch (err) {
+  app.log.error(err);
+  await browser.close();
+  process.exit(1);
 }
