@@ -10,7 +10,6 @@ import Fastify from "fastify";
 import { chromium, type Page } from "playwright";
 
 import { STController } from "../automation/STController.js"
-import { sendMessage, sendMessage_external } from '../automation/sillytavern.js' 
 // ---------------------------------------------------------------------------
 // Config (inlined – read from env directly)
 // ---------------------------------------------------------------------------
